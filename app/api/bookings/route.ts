@@ -8,7 +8,7 @@ import {
   sanitizeDigits,
   TIME_SLOTS,
 } from "@/lib/constants";
-import { defaultContent } from "@/lib/content-store";
+import { listStoredServices, persistNewBooking } from "@/lib/github-store";
 
 export async function POST(request: Request) {
   let raw: unknown;
@@ -27,7 +27,8 @@ export async function POST(request: Request) {
   const rawPhone = typeof body.phone === "string" ? body.phone : "";
   const phoneDigits = sanitizeDigits(rawPhone);
   const serviceId = typeof body.serviceId === "string" ? body.serviceId : "";
-  const service = defaultContent.services.find((item) => item.id === serviceId && item.active);
+  const { services } = await listStoredServices();
+  const service = services.find((item) => item.id === serviceId && item.active);
   const date = typeof body.date === "string" ? body.date.trim() : "";
   const timeSlot = typeof body.timeSlot === "string" ? body.timeSlot.trim() : "";
   const stylistNote =
@@ -70,6 +71,8 @@ export async function POST(request: Request) {
     timeSlot,
     stylistNote,
   });
+
+  await persistNewBooking(booking);
 
   return NextResponse.json({
     booking: {
