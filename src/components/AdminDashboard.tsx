@@ -4,8 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { AuditLogsViewer, type AuditLogEntry } from "./AuditLogsViewer";
 import { BookingsManager, type AdminBooking } from "./BookingsManager";
-import { ServicesManager, type AdminService } from "./ServicesManager";
-import type { SalonInfo } from "@/lib/types";
+import type { BeforeAfterPair, LookCardItem, SalonInfo, ServiceItem } from "@/lib/types";
 
 export interface AdminConfigStatus {
   authConfigured: boolean;
@@ -24,7 +23,7 @@ interface Props {
   initialConfig: AdminConfigStatus;
 }
 
-type TabKey = "bookings" | "services" | "content" | "logs" | "api";
+type TabKey = "bookings" | "services" | "photos" | "content" | "logs" | "api";
 
 const EMPTY_SALON_FORM = {
   name: "",
@@ -34,32 +33,115 @@ const EMPTY_SALON_FORM = {
   addressPa: "",
   hoursEn: "",
   hoursPa: "",
+  taglineEn: "",
+  taglinePa: "",
   announcementEn: "",
   announcementPa: "",
+  studioImageUrl: "/salon-interior.jpg",
 };
+
+const SERVICE_CATEGORIES: ServiceItem["category"][] = [
+  "HAIR",
+  "GROOMING",
+  "SKIN",
+  "BRIDAL",
+  "NAILS",
+];
+
+function PhotoField({
+  label,
+  value,
+  onChange,
+  onUpload,
+  uploading,
+  canUpload,
+}: {
+  label: string;
+  value: string;
+  onChange: (url: string) => void;
+  onUpload: (file: File) => void;
+  uploading: boolean;
+  canUpload: boolean;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <label className="block text-[11px] font-medium text-[#CFC8BA]">{label}</label>
+      <div className="flex items-start gap-2.5">
+        <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-white/15 bg-[#0B0B0C]">
+          {value ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={value} alt={label} className="h-full w-full object-cover" />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center text-[10px] text-[#9E9789]">
+              No pic
+            </div>
+          )}
+        </div>
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <input
+            type="text"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder="https://... or /hair-blowout.jpg"
+            className="w-full rounded-lg border border-white/15 bg-[#0B0B0C] px-2.5 py-1.5 text-xs text-[#F5F2EB] outline-none focus:border-[#DFB775]"
+          />
+          <label
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+              canUpload
+                ? "border-[#DFB775]/40 text-[#DFB775] hover:bg-[#DFB775]/10"
+                : "border-white/15 text-[#9E9789]"
+            }`}
+          >
+            <span>{uploading ? "Uploading..." : "Upload Photo (ਫੋਟੋ ਚੁਣੋ)"}</span>
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="hidden"
+              disabled={uploading}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) onUpload(file);
+                e.currentTarget.value = "";
+              }}
+            />
+          </label>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
   const [authenticated, setAuthenticated] = useState(initialAuthenticated);
   const [config, setConfig] = useState<AdminConfigStatus>(initialConfig);
-  const [activeTab, setActiveTab] = useState<TabKey>("bookings");
+  const [activeTab, setActiveTab] = useState<TabKey>("services");
 
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
   const [submittingLogin, setSubmittingLogin] = useState(false);
 
   const [bookings, setBookings] = useState<AdminBooking[]>([]);
-  const [services, setServices] = useState<AdminService[]>([]);
+  const [services, setServices] = useState<ServiceItem[]>([]);
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [salonForm, setSalonForm] = useState(EMPTY_SALON_FORM);
+  const [transformations, setTransformations] = useState<BeforeAfterPair[]>([]);
+  const [signatureLooks, setSignatureLooks] = useState<LookCardItem[]>([]);
+
+  const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<ServiceItem | null>(null);
 
   const [newService, setNewService] = useState({
     nameEn: "",
-    category: "HAIR",
+    namePa: "",
+    category: "HAIR" as ServiceItem["category"],
     priceInr: "799",
     durationMin: "45",
+    imageUrl: "/hair-blowout.jpg",
   });
 
+  const [uploadingKey, setUploadingKey] = useState<string | null>(null);
   const [loadingData, setLoadingData] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -70,6 +152,30 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
     } else {
       setStatusMessage(msg);
       setErrorMessage(null);
+    }
+  };
+
+  const uploadPhotoFile = async (file: File, key: string, onUploaded: (url: string) => void) => {
+    setUploadingKey(key);
+    setErrorMessage(null);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const res = await fetch("/api/admin/upload", {
+        method: "POST",
+        body: formData,
+      });
+      const data = (await res.json()) as { error?: string; url?: string };
+      if (!res.ok || !data.url) {
+        notify(data.error || "Photo upload failed.", true);
+        return;
+      }
+      onUploaded(data.url);
+      notify("Photo uploaded! Remember to tap Save to publish it.");
+    } catch {
+      notify("Network error while uploading photo.", true);
+    } finally {
+      setUploadingKey(null);
     }
   };
 
@@ -94,11 +200,13 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
         setBookings(data.bookings ?? []);
       }
       if (servicesRes.ok) {
-        const data = (await servicesRes.json()) as { services?: AdminService[] };
+        const data = (await servicesRes.json()) as { services?: ServiceItem[] };
         setServices(data.services ?? []);
       }
       if (contentRes.ok) {
-        const data = (await contentRes.json()) as { content?: { salon?: SalonInfo } };
+        const data = (await contentRes.json()) as {
+          content?: { salon?: SalonInfo; signatureLooks?: LookCardItem[] };
+        };
         const s = data.content?.salon;
         if (s) {
           setSalonForm({
@@ -109,10 +217,15 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
             addressPa: s.addressPa || "",
             hoursEn: s.hoursEn || "",
             hoursPa: s.hoursPa || "",
+            taglineEn: s.taglineEn || "",
+            taglinePa: s.taglinePa || "",
             announcementEn: s.announcementEn || "",
             announcementPa: s.announcementPa || "",
+            studioImageUrl: s.studioImageUrl || "/salon-interior.jpg",
           });
+          setTransformations(s.transformations ?? []);
         }
+        setSignatureLooks(data.content?.signatureLooks ?? []);
       }
       if (logsRes.ok) {
         const data = (await logsRes.json()) as { logs?: AuditLogEntry[] };
@@ -201,6 +314,55 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
     notify(data.persistedToGithub ? "Booking deleted & synced." : "Booking deleted from memory.");
   };
 
+  const startEditService = (service: ServiceItem) => {
+    setEditingServiceId(service.id);
+    setEditDraft({ ...service });
+  };
+
+  const cancelEditService = () => {
+    setEditingServiceId(null);
+    setEditDraft(null);
+  };
+
+  const saveEditService = async () => {
+    if (!editDraft) return;
+    setSaving(true);
+    try {
+      const res = await fetch(`/api/admin/services/${encodeURIComponent(editDraft.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          nameEn: editDraft.nameEn,
+          namePa: editDraft.namePa,
+          category: editDraft.category,
+          priceInr: Number(editDraft.priceInr),
+          durationMin: Number(editDraft.durationMin),
+          imageUrl: editDraft.imageUrl,
+          active: editDraft.active,
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        service?: ServiceItem;
+        persistedToGithub?: boolean;
+      };
+      if (!res.ok || !data.service) {
+        notify(data.error || "Could not update service.", true);
+        return;
+      }
+      setServices((prev) => prev.map((s) => (s.id === data.service!.id ? data.service! : s)));
+      setEditingServiceId(null);
+      setEditDraft(null);
+      notify(
+        data.persistedToGithub
+          ? "Service rate, time & photo updated live!"
+          : "Updated in memory (add GITHUB_TOKEN to save permanently)."
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleServiceToggle = async (id: string, active: boolean) => {
     const res = await fetch(`/api/admin/services/${encodeURIComponent(id)}`, {
       method: "PATCH",
@@ -213,7 +375,7 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
       return;
     }
     setServices((prev) => prev.map((s) => (s.id === id ? { ...s, active } : s)));
-    notify(data.persistedToGithub ? "Service updated & saved to GitHub." : "Service updated in memory.");
+    notify(data.persistedToGithub ? "Service visibility updated." : "Updated in memory.");
   };
 
   const handleServiceDelete = async (id: string) => {
@@ -231,47 +393,93 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
 
   const handleAddService = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch("/api/admin/services", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        nameEn: newService.nameEn,
-        category: newService.category,
-        priceInr: Number(newService.priceInr),
-        durationMin: Number(newService.durationMin),
-      }),
-    });
-    const data = (await res.json()) as {
-      error?: string;
-      service?: AdminService;
-      persistedToGithub?: boolean;
-    };
-    if (!res.ok || !data.service) {
-      notify(data.error || "Could not create service.", true);
-      return;
+    setSaving(true);
+    try {
+      const res = await fetch("/api/admin/services", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          nameEn: newService.nameEn,
+          namePa: newService.namePa || newService.nameEn,
+          category: newService.category,
+          priceInr: Number(newService.priceInr),
+          durationMin: Number(newService.durationMin),
+          imageUrl: newService.imageUrl,
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        service?: ServiceItem;
+        persistedToGithub?: boolean;
+      };
+      if (!res.ok || !data.service) {
+        notify(data.error || "Could not create service.", true);
+        return;
+      }
+      setServices((prev) => [...prev, data.service!]);
+      setNewService({
+        nameEn: "",
+        namePa: "",
+        category: "HAIR",
+        priceInr: "799",
+        durationMin: "45",
+        imageUrl: "/hair-blowout.jpg",
+      });
+      notify(data.persistedToGithub ? "New service added & live!" : "Service added in memory.");
+    } finally {
+      setSaving(false);
     }
-    setServices((prev) => [...prev, data.service as AdminService]);
-    setNewService({ nameEn: "", category: "HAIR", priceInr: "799", durationMin: "45" });
-    notify(data.persistedToGithub ? "Service added & saved to GitHub." : "Service added in memory.");
+  };
+
+  const handleSavePhotosAndLooks = async () => {
+    setSaving(true);
+    try {
+      const res = await fetch("/api/admin/content", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          studioImageUrl: salonForm.studioImageUrl,
+          transformations,
+          signatureLooks,
+        }),
+      });
+      const data = (await res.json()) as { error?: string; persistedToGithub?: boolean };
+      if (!res.ok) {
+        notify(data.error || "Could not save photos.", true);
+        return;
+      }
+      notify(
+        data.persistedToGithub
+          ? "All photos & looks saved live to website!"
+          : "Photos saved in memory (add GITHUB_TOKEN to keep permanently)."
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleSaveContent = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch("/api/admin/content", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(salonForm),
-    });
-    const data = (await res.json()) as { error?: string; persistedToGithub?: boolean };
-    if (!res.ok) {
-      notify(data.error || "Could not save content.", true);
-      return;
+    setSaving(true);
+    try {
+      const res = await fetch("/api/admin/content", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(salonForm),
+      });
+      const data = (await res.json()) as { error?: string; persistedToGithub?: boolean };
+      if (!res.ok) {
+        notify(data.error || "Could not save content.", true);
+        return;
+      }
+      notify(
+        data.persistedToGithub
+          ? "Salon details saved live!"
+          : "Saved in memory (add GITHUB_TOKEN for permanent storage)."
+      );
+    } finally {
+      setSaving(false);
     }
-    notify(
-      data.persistedToGithub
-        ? "Salon details saved to GitHub."
-        : "Salon details saved in memory (add GITHUB_TOKEN for permanent storage)."
-    );
   };
 
   if (!authenticated) {
@@ -344,10 +552,11 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
   }
 
   const tabs: { key: TabKey; label: string }[] = [
+    { key: "services", label: `Rates & Services (${services.length})` },
+    { key: "photos", label: "Photos & Looks" },
     { key: "bookings", label: `Bookings (${bookings.length})` },
-    { key: "services", label: `Services (${services.length})` },
-    { key: "content", label: "Salon Content" },
-    { key: "logs", label: "Audit Logs" },
+    { key: "content", label: "Salon Info" },
+    { key: "logs", label: "Logs" },
     { key: "api", label: "API Status" },
   ];
 
@@ -374,7 +583,7 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
               href="/"
               className="rounded-lg border border-white/15 px-3 py-1.5 text-xs font-medium text-[#F5F2EB] hover:border-[#DFB775]"
             >
-              View Site
+              View Live Site
             </Link>
             <button
               type="button"
@@ -388,9 +597,10 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
 
         {!config.githubConfigured && (
           <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
-            <strong>Memory Mode Active:</strong> Add <code className="text-amber-100">GITHUB_TOKEN</code> and{" "}
-            <code className="text-amber-100">GITHUB_REPO</code> in Vercel Environment Variables to save bookings,
-            services, and content permanently to GitHub.
+            <strong>Memory Mode:</strong> Add <code className="text-amber-100">GITHUB_TOKEN</code>,{" "}
+            <code className="text-amber-100">GITHUB_REPO</code>, and{" "}
+            <code className="text-amber-100">GITHUB_BRANCH</code> in Vercel so photo uploads, rate changes, and
+            bookings save permanently.
           </div>
         )}
 
@@ -432,52 +642,444 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
           )}
 
           {activeTab === "services" && (
-            <div className="space-y-5">
+            <div className="space-y-6">
               <form
                 onSubmit={handleAddService}
-                className="grid gap-3 rounded-xl border border-[#DFB775]/20 bg-[#141416] p-4 sm:grid-cols-5"
+                className="space-y-4 rounded-xl border border-[#DFB775]/25 bg-[#141416] p-4"
               >
-                <input
-                  type="text"
-                  required
-                  placeholder="Service name (e.g. Keratin Spa)"
-                  value={newService.nameEn}
-                  onChange={(e) => setNewService((p) => ({ ...p, nameEn: e.target.value }))}
-                  className="rounded-lg border border-white/15 bg-[#0B0B0C] px-3 py-2 text-xs text-[#F5F2EB] sm:col-span-2"
-                />
-                <select
-                  value={newService.category}
-                  onChange={(e) => setNewService((p) => ({ ...p, category: e.target.value }))}
-                  className="rounded-lg border border-white/15 bg-[#0B0B0C] px-3 py-2 text-xs text-[#F5F2EB]"
-                >
-                  <option value="HAIR">HAIR</option>
-                  <option value="GROOMING">GROOMING</option>
-                  <option value="SKIN">SKIN</option>
-                  <option value="BRIDAL">BRIDAL</option>
-                  <option value="NAILS">NAILS</option>
-                </select>
-                <input
-                  type="number"
-                  min={1}
-                  required
-                  placeholder="Price ₹"
-                  value={newService.priceInr}
-                  onChange={(e) => setNewService((p) => ({ ...p, priceInr: e.target.value }))}
-                  className="rounded-lg border border-white/15 bg-[#0B0B0C] px-3 py-2 text-xs text-[#F5F2EB]"
+                <h2 className="text-sm font-semibold text-[#DFB775]">+ Add New Service (ਨਵੀਂ ਸਰਵਿਸ ਜੋੜੋ)</h2>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <input
+                    type="text"
+                    required
+                    placeholder="Service Name (EN)"
+                    value={newService.nameEn}
+                    onChange={(e) => setNewService((p) => ({ ...p, nameEn: e.target.value }))}
+                    className="rounded-lg border border-white/15 bg-[#0B0B0C] px-3 py-2 text-xs text-[#F5F2EB]"
+                  />
+                  <input
+                    type="text"
+                    placeholder="ਸਰਵਿਸ ਦਾ ਨਾਮ (PA)"
+                    value={newService.namePa}
+                    onChange={(e) => setNewService((p) => ({ ...p, namePa: e.target.value }))}
+                    className="rounded-lg border border-white/15 bg-[#0B0B0C] px-3 py-2 text-xs text-[#F5F2EB]"
+                  />
+                  <select
+                    value={newService.category}
+                    onChange={(e) =>
+                      setNewService((p) => ({ ...p, category: e.target.value as ServiceItem["category"] }))
+                    }
+                    className="rounded-lg border border-white/15 bg-[#0B0B0C] px-3 py-2 text-xs text-[#F5F2EB]"
+                  >
+                    {SERVICE_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      placeholder="Rate ₹"
+                      value={newService.priceInr}
+                      onChange={(e) => setNewService((p) => ({ ...p, priceInr: e.target.value }))}
+                      className="rounded-lg border border-white/15 bg-[#0B0B0C] px-3 py-2 text-xs text-[#F5F2EB]"
+                    />
+                    <input
+                      type="number"
+                      min={5}
+                      max={600}
+                      required
+                      placeholder="Min"
+                      value={newService.durationMin}
+                      onChange={(e) => setNewService((p) => ({ ...p, durationMin: e.target.value }))}
+                      className="rounded-lg border border-white/15 bg-[#0B0B0C] px-3 py-2 text-xs text-[#F5F2EB]"
+                    />
+                  </div>
+                </div>
+                <PhotoField
+                  label="Service Photo (ਫੋਟੋ)"
+                  value={newService.imageUrl}
+                  onChange={(url) => setNewService((p) => ({ ...p, imageUrl: url }))}
+                  onUpload={(file) =>
+                    void uploadPhotoFile(file, "new-service", (url) =>
+                      setNewService((p) => ({ ...p, imageUrl: url }))
+                    )
+                  }
+                  uploading={uploadingKey === "new-service"}
+                  canUpload={config.githubConfigured}
                 />
                 <button
                   type="submit"
-                  className="rounded-lg bg-[#DFB775] px-4 py-2 text-xs font-semibold text-[#0B0B0C] hover:bg-[#e8c68b]"
+                  disabled={saving}
+                  className="rounded-lg bg-[#DFB775] px-5 py-2 text-xs font-semibold text-[#0B0B0C] hover:bg-[#e8c68b] disabled:opacity-50"
                 >
-                  + Add Service
+                  {saving ? "Saving..." : "+ Add Service"}
                 </button>
               </form>
 
-              <ServicesManager
-                services={services}
-                onToggleActive={(id, active) => void handleServiceToggle(id, active)}
-                onDelete={(id) => void handleServiceDelete(id)}
-              />
+              <div className="space-y-3">
+                {services.map((s) => {
+                  const isEditing = editingServiceId === s.id && editDraft;
+                  return (
+                    <div
+                      key={s.id}
+                      className="rounded-xl border border-white/10 bg-[#141416] p-4"
+                    >
+                      {isEditing ? (
+                        <div className="space-y-3">
+                          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                            <div>
+                              <label className="block text-[10px] text-[#CFC8BA]">Name (EN)</label>
+                              <input
+                                type="text"
+                                value={editDraft.nameEn}
+                                onChange={(e) =>
+                                  setEditDraft((d) => (d ? { ...d, nameEn: e.target.value } : d))
+                                }
+                                className="mt-1 w-full rounded-lg border border-white/15 bg-[#0B0B0C] px-2.5 py-1.5 text-xs text-[#F5F2EB]"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] text-[#CFC8BA]">ਨਾਮ (PA)</label>
+                              <input
+                                type="text"
+                                value={editDraft.namePa}
+                                onChange={(e) =>
+                                  setEditDraft((d) => (d ? { ...d, namePa: e.target.value } : d))
+                                }
+                                className="mt-1 w-full rounded-lg border border-white/15 bg-[#0B0B0C] px-2.5 py-1.5 text-xs text-[#F5F2EB]"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] text-[#CFC8BA]">Rate / Price (₹)</label>
+                              <input
+                                type="number"
+                                min={1}
+                                value={editDraft.priceInr}
+                                onChange={(e) =>
+                                  setEditDraft((d) =>
+                                    d ? { ...d, priceInr: Number(e.target.value) } : d
+                                  )
+                                }
+                                className="mt-1 w-full rounded-lg border border-white/15 bg-[#0B0B0C] px-2.5 py-1.5 text-xs text-[#F5F2EB]"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] text-[#CFC8BA]">Time (minutes)</label>
+                              <input
+                                type="number"
+                                min={5}
+                                max={600}
+                                value={editDraft.durationMin}
+                                onChange={(e) =>
+                                  setEditDraft((d) =>
+                                    d ? { ...d, durationMin: Number(e.target.value) } : d
+                                  )
+                                }
+                                className="mt-1 w-full rounded-lg border border-white/15 bg-[#0B0B0C] px-2.5 py-1.5 text-xs text-[#F5F2EB]"
+                              />
+                            </div>
+                          </div>
+                          <PhotoField
+                            label="Service Photo (ਫੋਟੋ)"
+                            value={editDraft.imageUrl || ""}
+                            onChange={(url) =>
+                              setEditDraft((d) => (d ? { ...d, imageUrl: url } : d))
+                            }
+                            onUpload={(file) =>
+                              void uploadPhotoFile(file, `svc-${s.id}`, (url) =>
+                                setEditDraft((d) => (d ? { ...d, imageUrl: url } : d))
+                              )
+                            }
+                            uploading={uploadingKey === `svc-${s.id}`}
+                            canUpload={config.githubConfigured}
+                          />
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => void saveEditService()}
+                              className="rounded-lg bg-[#DFB775] px-4 py-1.5 text-xs font-semibold text-[#0B0B0C]"
+                            >
+                              {saving ? "Saving..." : "Save Changes"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={cancelEditService}
+                              className="rounded-lg border border-white/15 px-4 py-1.5 text-xs text-[#CFC8BA]"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3">
+                            <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-white/10 bg-[#0B0B0C]">
+                              {s.imageUrl && (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img
+                                  src={s.imageUrl}
+                                  alt={s.nameEn}
+                                  className="h-full w-full object-cover"
+                                />
+                              )}
+                            </div>
+                            <div>
+                              <p className="font-medium text-[#F5F2EB]">
+                                {s.nameEn} <span className="text-xs text-[#9E9789]">({s.namePa})</span>
+                              </p>
+                              <p className="text-xs text-[#CFC8BA]">
+                                {s.category} • <strong className="text-[#DFB775]">₹{s.priceInr}</strong> •{" "}
+                                {s.durationMin} min
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => startEditService(s)}
+                              className="rounded-lg bg-[#DFB775]/15 px-3 py-1 text-xs font-medium text-[#DFB775] hover:bg-[#DFB775]/25"
+                            >
+                              Edit Rate / Photo
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleServiceToggle(s.id, !s.active)}
+                              className="rounded-lg border border-white/15 px-3 py-1 text-xs text-[#CFC8BA]"
+                            >
+                              {s.active ? "Active" : "Hidden"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleServiceDelete(s.id)}
+                              className="rounded-lg border border-red-500/40 px-3 py-1 text-xs text-red-300"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {activeTab === "photos" && (
+            <div className="space-y-6">
+              <div className="rounded-xl border border-[#DFB775]/25 bg-[#141416] p-5 space-y-4">
+                <h2 className="text-sm font-semibold text-[#DFB775]">Studio Hero Photo (ਸਟੂਡੀਓ ਫੋਟੋ)</h2>
+                <PhotoField
+                  label="Main Studio Image"
+                  value={salonForm.studioImageUrl}
+                  onChange={(url) => setSalonForm((p) => ({ ...p, studioImageUrl: url }))}
+                  onUpload={(file) =>
+                    void uploadPhotoFile(file, "studio", (url) =>
+                      setSalonForm((p) => ({ ...p, studioImageUrl: url }))
+                    )
+                  }
+                  uploading={uploadingKey === "studio"}
+                  canUpload={config.githubConfigured}
+                />
+              </div>
+
+              <div className="rounded-xl border border-[#DFB775]/25 bg-[#141416] p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-[#DFB775]">
+                    Before &amp; After Transformations (ਪਹਿਲਾਂ / ਬਾਅਦ ਦੀਆਂ ਫੋਟੋਆਂ)
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTransformations((prev) => [
+                        ...prev,
+                        {
+                          id: `pair-${Date.now()}`,
+                          labelEn: "New Transformation",
+                          labelPa: "ਨਵਾਂ ਲੁੱਕ",
+                          beforeImageUrl: "/hair-before.jpg",
+                          afterImageUrl: "/hair-blowout.jpg",
+                        },
+                      ])
+                    }
+                    className="rounded-lg border border-[#DFB775]/40 px-3 py-1 text-xs text-[#DFB775]"
+                  >
+                    + Add Pair
+                  </button>
+                </div>
+                {transformations.map((pair, idx) => (
+                  <div
+                    key={pair.id}
+                    className="space-y-3 rounded-lg border border-white/10 bg-[#0B0B0C]/60 p-4"
+                  >
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <input
+                        type="text"
+                        placeholder="Label (EN)"
+                        value={pair.labelEn}
+                        onChange={(e) =>
+                          setTransformations((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, labelEn: e.target.value } : item))
+                          )
+                        }
+                        className="rounded-lg border border-white/15 bg-[#0B0B0C] px-3 py-1.5 text-xs text-[#F5F2EB]"
+                      />
+                      <input
+                        type="text"
+                        placeholder="ਲੇਬਲ (PA)"
+                        value={pair.labelPa}
+                        onChange={(e) =>
+                          setTransformations((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, labelPa: e.target.value } : item))
+                          )
+                        }
+                        className="rounded-lg border border-white/15 bg-[#0B0B0C] px-3 py-1.5 text-xs text-[#F5F2EB]"
+                      />
+                    </div>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <PhotoField
+                        label="Before Photo (ਪਹਿਲਾਂ)"
+                        value={pair.beforeImageUrl}
+                        onChange={(url) =>
+                          setTransformations((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, beforeImageUrl: url } : item))
+                          )
+                        }
+                        onUpload={(file) =>
+                          void uploadPhotoFile(file, `before-${idx}`, (url) =>
+                            setTransformations((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, beforeImageUrl: url } : item))
+                            )
+                          )
+                        }
+                        uploading={uploadingKey === `before-${idx}`}
+                        canUpload={config.githubConfigured}
+                      />
+                      <PhotoField
+                        label="After Photo (ਬਾਅਦ)"
+                        value={pair.afterImageUrl}
+                        onChange={(url) =>
+                          setTransformations((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, afterImageUrl: url } : item))
+                          )
+                        }
+                        onUpload={(file) =>
+                          void uploadPhotoFile(file, `after-${idx}`, (url) =>
+                            setTransformations((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, afterImageUrl: url } : item))
+                            )
+                          )
+                        }
+                        uploading={uploadingKey === `after-${idx}`}
+                        canUpload={config.githubConfigured}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="rounded-xl border border-[#DFB775]/25 bg-[#141416] p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-[#DFB775]">
+                    Signature Looks Gallery (ਗੈਲਰੀ ਫੋਟੋਆਂ)
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSignatureLooks((prev) => [
+                        ...prev,
+                        {
+                          id: `look-${Date.now()}`,
+                          num: String(prev.length + 1).padStart(2, "0"),
+                          tag: "SIGNATURE",
+                          titleEn: "New Look",
+                          titlePa: "ਨਵਾਂ ਲੁੱਕ",
+                          imageUrl: "/hair-blowout.jpg",
+                          pos: "object-center",
+                          sortOrder: prev.length + 1,
+                        },
+                      ])
+                    }
+                    className="rounded-lg border border-[#DFB775]/40 px-3 py-1 text-xs text-[#DFB775]"
+                  >
+                    + Add Look
+                  </button>
+                </div>
+                {signatureLooks.map((look, idx) => (
+                  <div
+                    key={look.id}
+                    className="space-y-3 rounded-lg border border-white/10 bg-[#0B0B0C]/60 p-4"
+                  >
+                    <div className="grid gap-2 sm:grid-cols-3">
+                      <input
+                        type="text"
+                        placeholder="Tag (e.g. CLASSIC)"
+                        value={look.tag}
+                        onChange={(e) =>
+                          setSignatureLooks((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, tag: e.target.value } : item))
+                          )
+                        }
+                        className="rounded-lg border border-white/15 bg-[#0B0B0C] px-3 py-1.5 text-xs text-[#F5F2EB]"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Title (EN)"
+                        value={look.titleEn}
+                        onChange={(e) =>
+                          setSignatureLooks((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, titleEn: e.target.value } : item))
+                          )
+                        }
+                        className="rounded-lg border border-white/15 bg-[#0B0B0C] px-3 py-1.5 text-xs text-[#F5F2EB]"
+                      />
+                      <input
+                        type="text"
+                        placeholder="ਟਾਈਟਲ (PA)"
+                        value={look.titlePa}
+                        onChange={(e) =>
+                          setSignatureLooks((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, titlePa: e.target.value } : item))
+                          )
+                        }
+                        className="rounded-lg border border-white/15 bg-[#0B0B0C] px-3 py-1.5 text-xs text-[#F5F2EB]"
+                      />
+                    </div>
+                    <PhotoField
+                      label={`Look ${look.num} Photo`}
+                      value={look.imageUrl || ""}
+                      onChange={(url) =>
+                        setSignatureLooks((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, imageUrl: url } : item))
+                        )
+                      }
+                      onUpload={(file) =>
+                        void uploadPhotoFile(file, `look-${idx}`, (url) =>
+                          setSignatureLooks((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, imageUrl: url } : item))
+                          )
+                        )
+                      }
+                      uploading={uploadingKey === `look-${idx}`}
+                      canUpload={config.githubConfigured}
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleSavePhotosAndLooks()}
+                className="w-full rounded-xl bg-[#DFB775] px-6 py-3 text-sm font-semibold text-[#0B0B0C] hover:bg-[#e8c68b] disabled:opacity-50 sm:w-auto"
+              >
+                {saving ? "Saving..." : "Save All Photos & Looks (ਸਾਰੀਆਂ ਫੋਟੋਆਂ ਸੇਵ ਕਰੋ)"}
+              </button>
             </div>
           )}
 
@@ -523,20 +1125,11 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
                 />
               </div>
               <div>
-                <label className="block text-xs text-[#CFC8BA]">Address (EN)</label>
+                <label className="block text-xs text-[#CFC8BA]">Hours (PA)</label>
                 <input
                   type="text"
-                  value={salonForm.addressEn}
-                  onChange={(e) => setSalonForm((p) => ({ ...p, addressEn: e.target.value }))}
-                  className="mt-1 w-full rounded-lg border border-white/15 bg-[#0B0B0C] px-3 py-2 text-sm text-[#F5F2EB]"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-[#CFC8BA]">Address (PA)</label>
-                <input
-                  type="text"
-                  value={salonForm.addressPa}
-                  onChange={(e) => setSalonForm((p) => ({ ...p, addressPa: e.target.value }))}
+                  value={salonForm.hoursPa}
+                  onChange={(e) => setSalonForm((p) => ({ ...p, hoursPa: e.target.value }))}
                   className="mt-1 w-full rounded-lg border border-white/15 bg-[#0B0B0C] px-3 py-2 text-sm text-[#F5F2EB]"
                 />
               </div>
@@ -558,12 +1151,31 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
                   className="mt-1 w-full rounded-lg border border-white/15 bg-[#0B0B0C] px-3 py-2 text-sm text-[#F5F2EB]"
                 />
               </div>
+              <div>
+                <label className="block text-xs text-[#CFC8BA]">Address (EN)</label>
+                <input
+                  type="text"
+                  value={salonForm.addressEn}
+                  onChange={(e) => setSalonForm((p) => ({ ...p, addressEn: e.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-white/15 bg-[#0B0B0C] px-3 py-2 text-sm text-[#F5F2EB]"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs text-[#CFC8BA]">Address (PA)</label>
+                <input
+                  type="text"
+                  value={salonForm.addressPa}
+                  onChange={(e) => setSalonForm((p) => ({ ...p, addressPa: e.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-white/15 bg-[#0B0B0C] px-3 py-2 text-sm text-[#F5F2EB]"
+                />
+              </div>
               <div className="sm:col-span-2">
                 <button
                   type="submit"
-                  className="rounded-lg bg-[#DFB775] px-5 py-2.5 text-xs font-semibold text-[#0B0B0C] hover:bg-[#e8c68b]"
+                  disabled={saving}
+                  className="rounded-lg bg-[#DFB775] px-5 py-2.5 text-xs font-semibold text-[#0B0B0C] hover:bg-[#e8c68b] disabled:opacity-50"
                 >
-                  Save Salon Content
+                  {saving ? "Saving..." : "Save Salon Info"}
                 </button>
               </div>
             </form>
@@ -581,8 +1193,8 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
                 {[
                   { key: "ADMIN_PASSWORD", ok: config.hasPassword, detail: config.hasPassword ? "Configured" : "Missing" },
                   { key: "SESSION_SECRET", ok: config.hasSecret, detail: config.hasSecret ? "Configured" : "Missing" },
-                  { key: "GITHUB_TOKEN", ok: config.hasGithubToken, detail: config.hasGithubToken ? "Configured" : "Optional (needed for permanent saves)" },
-                  { key: "GITHUB_REPO", ok: config.hasGithubRepo, detail: config.githubRepo || "Not set (e.g. jeevan772/sandeep-Kamboj)" },
+                  { key: "GITHUB_TOKEN", ok: config.hasGithubToken, detail: config.hasGithubToken ? "Configured" : "Optional (needed for photo uploads & permanent saves)" },
+                  { key: "GITHUB_REPO", ok: config.hasGithubRepo, detail: config.githubRepo || "Not set (use jeevan772/sandeep-Kamboj)" },
                   { key: "GITHUB_BRANCH", ok: true, detail: config.githubBranch },
                   { key: "NEXT_PUBLIC_SITE_URL", ok: Boolean(config.siteUrl), detail: config.siteUrl || "Using default URL" },
                 ].map((item) => (
@@ -591,14 +1203,6 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
                     <span className={item.ok ? "text-emerald-400" : "text-amber-300"}>{item.detail}</span>
                   </div>
                 ))}
-              </div>
-              <div className="mt-3 flex flex-wrap gap-2 text-xs">
-                <Link href="/api/health" className="rounded-lg border border-white/15 px-3 py-1.5 hover:border-[#DFB775]">
-                  /api/health
-                </Link>
-                <span className="rounded-lg border border-white/10 px-3 py-1.5 text-[#9E9789]">/api/bookings</span>
-                <span className="rounded-lg border border-white/10 px-3 py-1.5 text-[#9E9789]">/api/availability</span>
-                <span className="rounded-lg border border-white/10 px-3 py-1.5 text-[#9E9789]">/api/admin/*</span>
               </div>
             </div>
           )}

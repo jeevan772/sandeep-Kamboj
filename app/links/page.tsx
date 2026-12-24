@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { LinksHub } from "@/components/LinksHub";
-import { loadSalonContent } from "@/lib/content-store";
+import { loadLiveSalonContent } from "@/lib/github-store";
 
 export const dynamic = "force-dynamic";
 
@@ -11,6 +11,6 @@ export const metadata: Metadata = {
 };
 
 export default async function LinksPage() {
-  const content = await loadSalonContent();
+  const content = await loadLiveSalonContent();
   return <LinksHub content={content} />;
 }

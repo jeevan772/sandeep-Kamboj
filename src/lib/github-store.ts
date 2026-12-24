@@ -225,6 +225,38 @@ export async function saveStoredSalonInfo(
   return { content: updated, persistedToGithub: true };
 }
 
+export async function saveStoredFullContent(
+  patch: {
+    salon?: Partial<SalonInfo>;
+    signatureLooks?: SalonContent["signatureLooks"];
+  },
+  message: string
+): Promise<{ content: SalonContent; persistedToGithub: boolean }> {
+  const { content, sha } = await loadStoredContent();
+  const updated: SalonContent = {
+    ...content,
+    salon: patch.salon ? { ...content.salon, ...patch.salon } : content.salon,
+    signatureLooks: patch.signatureLooks ?? content.signatureLooks,
+  };
+  globalThis.__sandeepSalonContent = updated;
+  const cfg = getGithubConfig();
+  if (!cfg) return { content: updated, persistedToGithub: false };
+  await writeGithubJson(CONTENT_PATH, updated, message, sha);
+  return { content: updated, persistedToGithub: true };
+}
+
+export async function loadLiveSalonContent(): Promise<SalonContent> {
+  const [{ content }, { services }] = await Promise.all([
+    loadStoredContent(),
+    listStoredServices(),
+  ]);
+  return {
+    salon: content.salon,
+    services,
+    signatureLooks: content.signatureLooks,
+  };
+}
+
 export async function listAuditLogs(): Promise<AuditLogRecord[]> {
   const cfg = getGithubConfig();
   if (!cfg) {

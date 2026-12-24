@@ -3,6 +3,14 @@ import { getClientIp, isAdminAuthenticated } from "@/lib/admin-auth";
 import { appendAuditLog, listStoredServices, saveStoredServices } from "@/lib/github-store";
 import type { ServiceItem } from "@/lib/types";
 
+const ALLOWED_CATEGORIES: ServiceItem["category"][] = [
+  "HAIR",
+  "GROOMING",
+  "SKIN",
+  "BRIDAL",
+  "NAILS",
+];
+
 interface RouteContext {
   params: Promise<{ id: string }>;
 }
@@ -32,9 +40,16 @@ export async function PATCH(request: Request, context: RouteContext) {
   }
 
   const current = services[idx];
+  const categoryCandidate =
+    typeof body.category === "string" ? body.category.trim().toUpperCase() : current.category;
+
   const updated: ServiceItem = {
     ...current,
     active: typeof body.active === "boolean" ? body.active : current.active,
+    featured: typeof body.featured === "boolean" ? body.featured : current.featured,
+    category: ALLOWED_CATEGORIES.includes(categoryCandidate as ServiceItem["category"])
+      ? (categoryCandidate as ServiceItem["category"])
+      : current.category,
     priceInr:
       typeof body.priceInr === "number" && Number.isFinite(body.priceInr) && body.priceInr > 0
         ? Math.round(body.priceInr)
@@ -47,6 +62,18 @@ export async function PATCH(request: Request, context: RouteContext) {
       typeof body.nameEn === "string" && body.nameEn.trim().length >= 2
         ? body.nameEn.trim()
         : current.nameEn,
+    namePa:
+      typeof body.namePa === "string" && body.namePa.trim().length >= 1
+        ? body.namePa.trim()
+        : current.namePa,
+    descEn:
+      typeof body.descEn === "string" ? body.descEn.trim() : current.descEn,
+    descPa:
+      typeof body.descPa === "string" ? body.descPa.trim() : current.descPa,
+    imageUrl:
+      typeof body.imageUrl === "string" && body.imageUrl.trim()
+        ? body.imageUrl.trim()
+        : current.imageUrl,
   };
 
   const nextServices = services.map((s, i) => (i === idx ? updated : s));
