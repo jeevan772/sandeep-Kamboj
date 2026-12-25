@@ -2,7 +2,7 @@ name: Build Android & iOS Apps
 
 on:
   push:
-    branches: [main]
+    branches: [main, deploy-initial]
   workflow_dispatch:
     inputs:
       build_ios:
