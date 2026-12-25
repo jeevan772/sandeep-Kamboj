@@ -8,29 +8,51 @@ function sha256(value: string): Buffer {
   return createHash("sha256").update(value, "utf8").digest();
 }
 
+function cleanEnv(value?: string): string {
+  if (!value) return "";
+  return value.trim().replace(/^["']|["']$/g, "").trim();
+}
+
 export function getAdminConfigStatus() {
-  const hasPassword = Boolean(process.env.ADMIN_PASSWORD?.trim());
-  const hasSecret = Boolean(process.env.SESSION_SECRET?.trim());
-  const hasGithubToken = Boolean(process.env.GITHUB_TOKEN?.trim());
-  const hasGithubRepo = Boolean(process.env.GITHUB_REPO?.trim());
-  const githubBranch = process.env.GITHUB_BRANCH?.trim() || "deploy-initial";
+  const hasPassword = Boolean(cleanEnv(process.env.ADMIN_PASSWORD));
+  const hasSecret = Boolean(cleanEnv(process.env.SESSION_SECRET));
+  const hasRedisUrl = Boolean(
+    cleanEnv(process.env.KV_REST_API_URL) || cleanEnv(process.env.UPSTASH_REDIS_REST_URL)
+  );
+  const hasRedisToken = Boolean(
+    cleanEnv(process.env.KV_REST_API_TOKEN) || cleanEnv(process.env.UPSTASH_REDIS_REST_TOKEN)
+  );
+  const redisConfigured = hasRedisUrl && hasRedisToken;
+  const hasGithubToken = Boolean(cleanEnv(process.env.GITHUB_TOKEN));
+  const hasGithubRepo = Boolean(cleanEnv(process.env.GITHUB_REPO));
+  const githubConfigured = hasGithubToken && hasGithubRepo;
+  const githubBranch = cleanEnv(process.env.GITHUB_BRANCH) || "deploy-initial";
+  const storageMode: "redis" | "github" | "local" = redisConfigured
+    ? "redis"
+    : githubConfigured
+      ? "github"
+      : "local";
 
   return {
     authConfigured: hasPassword && hasSecret,
     hasPassword,
     hasSecret,
-    githubConfigured: hasGithubToken && hasGithubRepo,
+    redisConfigured,
+    hasRedisUrl,
+    hasRedisToken,
+    storageMode,
+    githubConfigured,
     hasGithubToken,
     hasGithubRepo,
-    githubRepo: process.env.GITHUB_REPO?.trim() || null,
+    githubRepo: cleanEnv(process.env.GITHUB_REPO) || null,
     githubBranch,
-    siteUrl: process.env.NEXT_PUBLIC_SITE_URL?.trim() || null,
+    siteUrl: cleanEnv(process.env.NEXT_PUBLIC_SITE_URL) || null,
   };
 }
 
 export function verifyAdminPassword(inputPassword: string): boolean {
-  const configured = process.env.ADMIN_PASSWORD;
-  if (!configured || !configured.trim()) return false;
+  const configured = cleanEnv(process.env.ADMIN_PASSWORD);
+  if (!configured) return false;
   if (!inputPassword) return false;
   return timingSafeEqual(sha256(inputPassword), sha256(configured));
 }
@@ -40,7 +62,7 @@ function signPayload(payloadB64: string, secret: string): string {
 }
 
 export function createSessionToken(): string {
-  const secret = process.env.SESSION_SECRET?.trim();
+  const secret = cleanEnv(process.env.SESSION_SECRET);
   if (!secret) {
     throw new Error("SESSION_SECRET is not configured.");
   }
@@ -52,7 +74,7 @@ export function createSessionToken(): string {
 }
 
 export function verifySessionToken(token: string | undefined): boolean {
-  const secret = process.env.SESSION_SECRET?.trim();
+  const secret = cleanEnv(process.env.SESSION_SECRET);
   if (!secret || !token) return false;
 
   const dotIdx = token.indexOf(".");

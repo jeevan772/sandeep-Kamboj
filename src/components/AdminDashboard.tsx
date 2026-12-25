@@ -10,12 +10,40 @@ export interface AdminConfigStatus {
   authConfigured: boolean;
   hasPassword: boolean;
   hasSecret: boolean;
+  redisConfigured?: boolean;
+  hasRedisUrl?: boolean;
+  hasRedisToken?: boolean;
+  storageMode?: "redis" | "github" | "local";
   githubConfigured: boolean;
   hasGithubToken: boolean;
   hasGithubRepo: boolean;
   githubRepo: string | null;
   githubBranch: string;
   siteUrl: string | null;
+}
+
+const LOCAL_SERVICES_KEY = "thelooks_local_services_v1";
+const LOCAL_CONTENT_KEY = "thelooks_local_content_v1";
+const LOCAL_BOOKINGS_KEY = "thelooks_local_bookings_v1";
+
+function readLocalJson<T>(key: string): T | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalJson<T>(key: string, value: T): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
 }
 
 interface Props {
@@ -179,6 +207,8 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
     }
   };
 
+  const isOnlineStorage = Boolean(config.redisConfigured || config.githubConfigured);
+
   const loadAllData = useCallback(async () => {
     setLoadingData(true);
     setErrorMessage(null);
@@ -197,18 +227,32 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
 
       if (bookingsRes.ok) {
         const data = (await bookingsRes.json()) as { bookings?: AdminBooking[] };
-        setBookings(data.bookings ?? []);
+        const remote = data.bookings ?? [];
+        const local = !isOnlineStorage ? readLocalJson<AdminBooking[]>(LOCAL_BOOKINGS_KEY) : null;
+        setBookings(local && local.length > 0 && remote.length === 0 ? local : remote);
       }
       if (servicesRes.ok) {
         const data = (await servicesRes.json()) as { services?: ServiceItem[] };
-        setServices(data.services ?? []);
+        const remote = data.services ?? [];
+        const local = !isOnlineStorage ? readLocalJson<ServiceItem[]>(LOCAL_SERVICES_KEY) : null;
+        setServices(local && local.length > 0 ? local : remote);
       }
       if (contentRes.ok) {
         const data = (await contentRes.json()) as {
           content?: { salon?: SalonInfo; signatureLooks?: LookCardItem[] };
         };
+        const localContent = !isOnlineStorage
+          ? readLocalJson<{
+              salonForm?: typeof EMPTY_SALON_FORM;
+              transformations?: BeforeAfterPair[];
+              signatureLooks?: LookCardItem[];
+            }>(LOCAL_CONTENT_KEY)
+          : null;
+
         const s = data.content?.salon;
-        if (s) {
+        if (localContent?.salonForm) {
+          setSalonForm(localContent.salonForm);
+        } else if (s) {
           setSalonForm({
             name: s.name || "",
             phoneDisplay: s.phoneDisplay || "",
@@ -223,9 +267,9 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
             announcementPa: s.announcementPa || "",
             studioImageUrl: s.studioImageUrl || "/salon-interior.jpg",
           });
-          setTransformations(s.transformations ?? []);
         }
-        setSignatureLooks(data.content?.signatureLooks ?? []);
+        setTransformations(localContent?.transformations ?? s?.transformations ?? []);
+        setSignatureLooks(localContent?.signatureLooks ?? data.content?.signatureLooks ?? []);
       }
       if (logsRes.ok) {
         const data = (await logsRes.json()) as { logs?: AuditLogEntry[] };
@@ -236,7 +280,7 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
     } finally {
       setLoadingData(false);
     }
-  }, []);
+  }, [isOnlineStorage]);
 
   useEffect(() => {
     if (authenticated) {
@@ -288,16 +332,20 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status }),
     });
-    const data = (await res.json()) as { error?: string; persistedToGithub?: boolean };
-    if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string; persistedToGithub?: boolean };
+    if (!res.ok && !(!isOnlineStorage && res.status === 404)) {
       notify(data.error || "Could not update booking status.", true);
       return;
     }
-    setBookings((prev) => prev.map((b) => (b.id === id ? { ...b, status } : b)));
+    setBookings((prev) => {
+      const next = prev.map((b) => (b.id === id ? { ...b, status } : b));
+      if (!isOnlineStorage) writeLocalJson(LOCAL_BOOKINGS_KEY, next);
+      return next;
+    });
     notify(
       data.persistedToGithub
-        ? "Booking status updated & saved to GitHub."
-        : "Booking status updated in memory (add GITHUB_TOKEN for permanent storage)."
+        ? "Booking status updated & saved online."
+        : "Booking status saved on this phone (connect Upstash Redis or GITHUB_TOKEN for live online sync)."
     );
   };
 
@@ -305,13 +353,17 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
     const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
-    const data = (await res.json()) as { error?: string; persistedToGithub?: boolean };
-    if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string; persistedToGithub?: boolean };
+    if (!res.ok && !(!isOnlineStorage && res.status === 404)) {
       notify(data.error || "Could not delete booking.", true);
       return;
     }
-    setBookings((prev) => prev.filter((b) => b.id !== id));
-    notify(data.persistedToGithub ? "Booking deleted & synced." : "Booking deleted from memory.");
+    setBookings((prev) => {
+      const next = prev.filter((b) => b.id !== id);
+      if (!isOnlineStorage) writeLocalJson(LOCAL_BOOKINGS_KEY, next);
+      return next;
+    });
+    notify(data.persistedToGithub ? "Booking deleted & synced online." : "Booking deleted from this phone.");
   };
 
   const startEditService = (service: ServiceItem) => {
@@ -341,22 +393,31 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
           active: editDraft.active,
         }),
       });
-      const data = (await res.json()) as {
+      const data = (await res.json().catch(() => ({}))) as {
         error?: string;
         service?: ServiceItem;
         persistedToGithub?: boolean;
       };
-      if (!res.ok || !data.service) {
+      if (!res.ok && !(!isOnlineStorage && res.status === 404)) {
         notify(data.error || "Could not update service.", true);
         return;
       }
-      setServices((prev) => prev.map((s) => (s.id === data.service!.id ? data.service! : s)));
+      const savedService: ServiceItem = data.service ?? {
+        ...editDraft,
+        priceInr: Math.round(Number(editDraft.priceInr)),
+        durationMin: Math.round(Number(editDraft.durationMin)),
+      };
+      setServices((prev) => {
+        const next = prev.map((s) => (s.id === savedService.id ? savedService : s));
+        if (!isOnlineStorage) writeLocalJson(LOCAL_SERVICES_KEY, next);
+        return next;
+      });
       setEditingServiceId(null);
       setEditDraft(null);
       notify(
         data.persistedToGithub
-          ? "Service rate, time & photo updated live!"
-          : "Updated in memory (add GITHUB_TOKEN to save permanently)."
+          ? "Service rate, time & photo saved online!"
+          : "Saved on this phone (connect Upstash Redis or GITHUB_TOKEN so customers see it live)."
       );
     } finally {
       setSaving(false);
@@ -369,26 +430,34 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ active }),
     });
-    const data = (await res.json()) as { error?: string; persistedToGithub?: boolean };
-    if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string; persistedToGithub?: boolean };
+    if (!res.ok && !(!isOnlineStorage && res.status === 404)) {
       notify(data.error || "Could not update service.", true);
       return;
     }
-    setServices((prev) => prev.map((s) => (s.id === id ? { ...s, active } : s)));
-    notify(data.persistedToGithub ? "Service visibility updated." : "Updated in memory.");
+    setServices((prev) => {
+      const next = prev.map((s) => (s.id === id ? { ...s, active } : s));
+      if (!isOnlineStorage) writeLocalJson(LOCAL_SERVICES_KEY, next);
+      return next;
+    });
+    notify(data.persistedToGithub ? "Service visibility updated online." : "Saved on this phone.");
   };
 
   const handleServiceDelete = async (id: string) => {
     const res = await fetch(`/api/admin/services/${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
-    const data = (await res.json()) as { error?: string; persistedToGithub?: boolean };
-    if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string; persistedToGithub?: boolean };
+    if (!res.ok && !(!isOnlineStorage && res.status === 404)) {
       notify(data.error || "Could not delete service.", true);
       return;
     }
-    setServices((prev) => prev.filter((s) => s.id !== id));
-    notify(data.persistedToGithub ? "Service deleted & synced." : "Service deleted from memory.");
+    setServices((prev) => {
+      const next = prev.filter((s) => s.id !== id);
+      if (!isOnlineStorage) writeLocalJson(LOCAL_SERVICES_KEY, next);
+      return next;
+    });
+    notify(data.persistedToGithub ? "Service deleted & synced online." : "Service deleted from this phone.");
   };
 
   const handleAddService = async (e: React.FormEvent) => {
@@ -416,7 +485,11 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
         notify(data.error || "Could not create service.", true);
         return;
       }
-      setServices((prev) => [...prev, data.service!]);
+      setServices((prev) => {
+        const next = [...prev, data.service!];
+        if (!isOnlineStorage) writeLocalJson(LOCAL_SERVICES_KEY, next);
+        return next;
+      });
       setNewService({
         nameEn: "",
         namePa: "",
@@ -425,7 +498,11 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
         durationMin: "45",
         imageUrl: "/hair-blowout.jpg",
       });
-      notify(data.persistedToGithub ? "New service added & live!" : "Service added in memory.");
+      notify(
+        data.persistedToGithub
+          ? "New service added & live online!"
+          : "New service saved on this phone (connect Upstash Redis or GITHUB_TOKEN for live sync)."
+      );
     } finally {
       setSaving(false);
     }
@@ -448,10 +525,13 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
         notify(data.error || "Could not save photos.", true);
         return;
       }
+      if (!isOnlineStorage) {
+        writeLocalJson(LOCAL_CONTENT_KEY, { salonForm, transformations, signatureLooks });
+      }
       notify(
         data.persistedToGithub
-          ? "All photos & looks saved live to website!"
-          : "Photos saved in memory (add GITHUB_TOKEN to keep permanently)."
+          ? "All photos & looks saved live online!"
+          : "Photos saved on this phone (connect Upstash Redis or GITHUB_TOKEN for live sync)."
       );
     } finally {
       setSaving(false);
@@ -472,10 +552,13 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
         notify(data.error || "Could not save content.", true);
         return;
       }
+      if (!isOnlineStorage) {
+        writeLocalJson(LOCAL_CONTENT_KEY, { salonForm, transformations, signatureLooks });
+      }
       notify(
         data.persistedToGithub
-          ? "Salon details saved live!"
-          : "Saved in memory (add GITHUB_TOKEN for permanent storage)."
+          ? "Salon details saved live online!"
+          : "Salon details saved on this phone (connect Upstash Redis or GITHUB_TOKEN for live sync)."
       );
     } finally {
       setSaving(false);
@@ -595,12 +678,19 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
           </div>
         </header>
 
-        {!config.githubConfigured && (
+        {isOnlineStorage ? (
+          <div className="mt-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200">
+            <strong>Online Save Active:</strong>{" "}
+            {config.redisConfigured
+              ? "Upstash Redis connected — every change & booking saves live across all phones."
+              : "GitHub CMS connected — every change & booking saves permanently."}
+          </div>
+        ) : (
           <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
-            <strong>Memory Mode:</strong> Add <code className="text-amber-100">GITHUB_TOKEN</code>,{" "}
-            <code className="text-amber-100">GITHUB_REPO</code>, and{" "}
-            <code className="text-amber-100">GITHUB_BRANCH</code> in Vercel so photo uploads, rate changes, and
-            bookings save permanently.
+            <strong>Mobile Memory Mode (ਮੋਬਾਈਲ ਮੈਂਬਰੀ):</strong> Changes stay saved on this phone after refresh.
+            For ALL customers to see updates live, open <strong>Vercel → Storage → Upstash Redis (Free)</strong>{" "}
+            and connect it (1 click), or add <code className="text-amber-100">GITHUB_TOKEN</code> +{" "}
+            <code className="text-amber-100">GITHUB_REPO</code>.
           </div>
         )}
 
@@ -1191,9 +1281,11 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
               </p>
               <div className="mt-2 divide-y divide-white/10 text-xs">
                 {[
+                  { key: "STORAGE_MODE", ok: isOnlineStorage, detail: config.redisConfigured ? "Upstash Redis (Online DB)" : config.githubConfigured ? "GitHub CMS (Online)" : "Mobile Memory Only (localStorage)" },
                   { key: "ADMIN_PASSWORD", ok: config.hasPassword, detail: config.hasPassword ? "Configured" : "Missing" },
                   { key: "SESSION_SECRET", ok: config.hasSecret, detail: config.hasSecret ? "Configured" : "Missing" },
-                  { key: "GITHUB_TOKEN", ok: config.hasGithubToken, detail: config.hasGithubToken ? "Configured" : "Optional (needed for photo uploads & permanent saves)" },
+                  { key: "KV_REST_API / UPSTASH", ok: Boolean(config.redisConfigured), detail: config.redisConfigured ? "Connected (instant online save)" : "Recommended free 1-click DB in Vercel Storage" },
+                  { key: "GITHUB_TOKEN", ok: config.hasGithubToken, detail: config.hasGithubToken ? "Configured" : "Optional (needed for photo uploads)" },
                   { key: "GITHUB_REPO", ok: config.hasGithubRepo, detail: config.githubRepo || "Not set (use jeevan772/sandeep-Kamboj)" },
                   { key: "GITHUB_BRANCH", ok: true, detail: config.githubBranch },
                   { key: "NEXT_PUBLIC_SITE_URL", ok: Boolean(config.siteUrl), detail: config.siteUrl || "Using default URL" },

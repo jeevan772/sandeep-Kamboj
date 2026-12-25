@@ -30,6 +30,69 @@ function cleanEnv(value?: string): string {
   return value.trim().replace(/^["']|["']$/g, "").trim();
 }
 
+function getRedisConfig() {
+  const url = (
+    cleanEnv(process.env.KV_REST_API_URL) || cleanEnv(process.env.UPSTASH_REDIS_REST_URL)
+  ).replace(/\/+$/, "");
+  const token =
+    cleanEnv(process.env.KV_REST_API_TOKEN) || cleanEnv(process.env.UPSTASH_REDIS_REST_TOKEN);
+  if (!url || !token) return null;
+  return { url, token };
+}
+
+function pathToRedisKey(path: string): string {
+  return `thelooks:${path.replace(/^data\//, "").replace(/\.json$/, "")}`;
+}
+
+async function readRedisJson<T>(path: string): Promise<T | null> {
+  const cfg = getRedisConfig();
+  if (!cfg) return null;
+
+  const key = pathToRedisKey(path);
+  const res = await fetch(`${cfg.url}/get/${encodeURIComponent(key)}`, {
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+    },
+    cache: "no-store",
+  });
+
+  if (!res.ok) {
+    throw new Error(`Online DB read failed (${res.status}) for ${key}.`);
+  }
+
+  const json = (await res.json()) as { result?: string | null; error?: string };
+  if (json.error) {
+    throw new Error(`Online DB error for ${key}: ${json.error}`);
+  }
+  if (!json.result || typeof json.result !== "string") return null;
+  return JSON.parse(json.result) as T;
+}
+
+async function writeRedisJson<T>(path: string, data: T): Promise<void> {
+  const cfg = getRedisConfig();
+  if (!cfg) return;
+
+  const key = pathToRedisKey(path);
+  const res = await fetch(cfg.url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(["SET", key, JSON.stringify(data)]),
+    cache: "no-store",
+  });
+
+  if (!res.ok) {
+    throw new Error(`Online DB write failed (${res.status}) for ${key}. Check KV/Upstash env vars in Vercel.`);
+  }
+
+  const json = (await res.json().catch(() => null)) as { error?: string } | null;
+  if (json?.error) {
+    throw new Error(`Online DB write error for ${key}: ${json.error}`);
+  }
+}
+
 function getGithubConfig() {
   const token = cleanEnv(process.env.GITHUB_TOKEN);
   const repo = cleanEnv(process.env.GITHUB_REPO);
@@ -147,6 +210,18 @@ function getMemoryAuditLogs(): AuditLogRecord[] {
 }
 
 export async function listStoredBookings(): Promise<{ bookings: BookingRecord[]; sha: string | null }> {
+  if (getRedisConfig()) {
+    try {
+      const data = await readRedisJson<BookingRecord[]>(BOOKINGS_PATH);
+      if (data && Array.isArray(data)) {
+        globalThis.__sandeepBookings = [...data].reverse();
+        return { bookings: data, sha: null };
+      }
+      return { bookings: [...getBookings()].reverse(), sha: null };
+    } catch {
+      return { bookings: [...getBookings()].reverse(), sha: null };
+    }
+  }
   const cfg = getGithubConfig();
   if (!cfg) {
     return { bookings: [...getBookings()].reverse(), sha: null };
@@ -168,6 +243,10 @@ export async function saveStoredBookings(
   message: string
 ): Promise<boolean> {
   globalThis.__sandeepBookings = [...bookings].reverse();
+  if (getRedisConfig()) {
+    await writeRedisJson(BOOKINGS_PATH, bookings);
+    return true;
+  }
   const cfg = getGithubConfig();
   if (!cfg) return false;
   await writeGithubJson(BOOKINGS_PATH, bookings, message, sha);
@@ -175,6 +254,16 @@ export async function saveStoredBookings(
 }
 
 export async function persistNewBooking(booking: BookingRecord): Promise<void> {
+  if (getRedisConfig()) {
+    try {
+      const { bookings } = await listStoredBookings();
+      const updated = [booking, ...bookings.filter((b) => b.id !== booking.id)];
+      await writeRedisJson(BOOKINGS_PATH, updated);
+    } catch {
+      // Keep public booking flow resilient if online DB is temporarily unavailable
+    }
+    return;
+  }
   const cfg = getGithubConfig();
   if (!cfg) return;
   try {
@@ -187,6 +276,18 @@ export async function persistNewBooking(booking: BookingRecord): Promise<void> {
 }
 
 export async function listStoredServices(): Promise<{ services: ServiceItem[]; sha: string | null }> {
+  if (getRedisConfig()) {
+    try {
+      const data = await readRedisJson<ServiceItem[]>(SERVICES_PATH);
+      if (data && Array.isArray(data)) {
+        globalThis.__sandeepServices = data;
+        return { services: data, sha: null };
+      }
+      return { services: getMemoryServices(), sha: null };
+    } catch {
+      return { services: getMemoryServices(), sha: null };
+    }
+  }
   const cfg = getGithubConfig();
   if (!cfg) {
     return { services: getMemoryServices(), sha: null };
@@ -209,6 +310,10 @@ export async function saveStoredServices(
   message: string
 ): Promise<boolean> {
   globalThis.__sandeepServices = services;
+  if (getRedisConfig()) {
+    await writeRedisJson(SERVICES_PATH, services);
+    return true;
+  }
   const cfg = getGithubConfig();
   if (!cfg) return false;
   await writeGithubJson(SERVICES_PATH, services, message, sha);
@@ -216,6 +321,23 @@ export async function saveStoredServices(
 }
 
 export async function loadStoredContent(): Promise<{ content: SalonContent; sha: string | null }> {
+  if (getRedisConfig()) {
+    try {
+      const data = await readRedisJson<Partial<SalonContent>>(CONTENT_PATH);
+      if (data?.salon) {
+        const merged: SalonContent = {
+          salon: { ...defaultContent.salon, ...data.salon },
+          services: data.services ?? getMemoryServices(),
+          signatureLooks: data.signatureLooks ?? defaultContent.signatureLooks,
+        };
+        globalThis.__sandeepSalonContent = merged;
+        return { content: merged, sha: null };
+      }
+      return { content: getMemoryContent(), sha: null };
+    } catch {
+      return { content: getMemoryContent(), sha: null };
+    }
+  }
   const cfg = getGithubConfig();
   if (!cfg) {
     return { content: getMemoryContent(), sha: null };
@@ -247,6 +369,10 @@ export async function saveStoredSalonInfo(
     salon: { ...content.salon, ...patch },
   };
   globalThis.__sandeepSalonContent = updated;
+  if (getRedisConfig()) {
+    await writeRedisJson(CONTENT_PATH, updated);
+    return { content: updated, persistedToGithub: true };
+  }
   const cfg = getGithubConfig();
   if (!cfg) return { content: updated, persistedToGithub: false };
   await writeGithubJson(CONTENT_PATH, updated, message, sha);
@@ -267,6 +393,10 @@ export async function saveStoredFullContent(
     signatureLooks: patch.signatureLooks ?? content.signatureLooks,
   };
   globalThis.__sandeepSalonContent = updated;
+  if (getRedisConfig()) {
+    await writeRedisJson(CONTENT_PATH, updated);
+    return { content: updated, persistedToGithub: true };
+  }
   const cfg = getGithubConfig();
   if (!cfg) return { content: updated, persistedToGithub: false };
   await writeGithubJson(CONTENT_PATH, updated, message, sha);
@@ -286,6 +416,18 @@ export async function loadLiveSalonContent(): Promise<SalonContent> {
 }
 
 export async function listAuditLogs(): Promise<AuditLogRecord[]> {
+  if (getRedisConfig()) {
+    try {
+      const data = await readRedisJson<AuditLogRecord[]>(AUDIT_PATH);
+      if (data && Array.isArray(data)) {
+        globalThis.__sandeepAuditLogs = data;
+        return data;
+      }
+      return getMemoryAuditLogs();
+    } catch {
+      return getMemoryAuditLogs();
+    }
+  }
   const cfg = getGithubConfig();
   if (!cfg) {
     return getMemoryAuditLogs();
@@ -312,6 +454,17 @@ export async function appendAuditLog(entry: Omit<AuditLogRecord, "id" | "created
   const memory = getMemoryAuditLogs();
   const updated = [record, ...memory].slice(0, MAX_AUDIT_LOGS);
   globalThis.__sandeepAuditLogs = updated;
+
+  if (getRedisConfig()) {
+    try {
+      const existing = await readRedisJson<AuditLogRecord[]>(AUDIT_PATH);
+      const nextLogs = [record, ...(Array.isArray(existing) ? existing : [])].slice(0, MAX_AUDIT_LOGS);
+      await writeRedisJson(AUDIT_PATH, nextLogs);
+    } catch {
+      // Non-fatal audit logging failure
+    }
+    return;
+  }
 
   const cfg = getGithubConfig();
   if (!cfg) return;

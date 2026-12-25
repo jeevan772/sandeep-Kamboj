@@ -86,10 +86,15 @@ export async function POST(request: Request) {
   });
 
   if (!res.ok) {
-    return NextResponse.json(
-      { error: `GitHub photo upload failed (${res.status}).` },
-      { status: 500 }
-    );
+    const message =
+      res.status === 401
+        ? "GitHub photo upload failed (401 — invalid or expired GITHUB_TOKEN). Update GITHUB_TOKEN in Vercel and redeploy."
+        : res.status === 403
+          ? `GitHub photo upload failed (403 — permission denied). Give GITHUB_TOKEN "Contents: Read and write" access to ${repo}.`
+          : res.status === 404
+            ? `GitHub photo upload failed (404 — not found). Check GITHUB_REPO (${repo}) and GITHUB_BRANCH (${branch}).`
+            : `GitHub photo upload failed (${res.status}).`;
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 
   // Raw GitHub URL works immediately on Vercel without waiting for a rebuild
