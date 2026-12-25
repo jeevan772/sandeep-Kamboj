@@ -25,12 +25,38 @@ declare global {
   var __sandeepAuditLogs: AuditLogRecord[] | undefined;
 }
 
+function cleanEnv(value?: string): string {
+  if (!value) return "";
+  return value.trim().replace(/^["']|["']$/g, "").trim();
+}
+
 function getGithubConfig() {
-  const token = process.env.GITHUB_TOKEN?.trim();
-  const repo = process.env.GITHUB_REPO?.trim();
-  const branch = process.env.GITHUB_BRANCH?.trim() || "deploy-initial";
+  const token = cleanEnv(process.env.GITHUB_TOKEN);
+  const repo = cleanEnv(process.env.GITHUB_REPO);
+  const branch = cleanEnv(process.env.GITHUB_BRANCH) || "deploy-initial";
   if (!token || !repo) return null;
   return { token, repo, branch };
+}
+
+function formatGithubError(
+  op: "read" | "write",
+  status: number,
+  path: string,
+  repo: string,
+  apiMessage?: string
+): string {
+  if (status === 401) {
+    return `GitHub ${op} failed (401 — invalid or expired GITHUB_TOKEN). Update GITHUB_TOKEN in Vercel Environment Variables and redeploy.`;
+  }
+  if (status === 403) {
+    return `GitHub ${op} failed (403 — permission denied). Give GITHUB_TOKEN "Contents: Read and write" access to ${repo}.`;
+  }
+  if (status === 404) {
+    return `GitHub ${op} failed (404 — not found). Check GITHUB_REPO (${repo}) and GITHUB_BRANCH in Vercel Environment Variables.`;
+  }
+  return apiMessage
+    ? `GitHub ${op} failed (${status}) for ${path}: ${apiMessage}`
+    : `GitHub ${op} failed (${status}) for ${path}`;
 }
 
 interface GithubFileResult<T> {
@@ -54,7 +80,8 @@ async function readGithubJson<T>(path: string): Promise<GithubFileResult<T>> {
 
   if (res.status === 404) return { data: null, sha: null };
   if (!res.ok) {
-    throw new Error(`GitHub read failed (${res.status}) for ${path}`);
+    const errBody = (await res.json().catch(() => null)) as { message?: string } | null;
+    throw new Error(formatGithubError("read", res.status, path, cfg.repo, errBody?.message));
   }
 
   const json = (await res.json()) as { content?: string; sha?: string };
@@ -89,7 +116,8 @@ async function writeGithubJson<T>(path: string, data: T, message: string, sha: s
   });
 
   if (!res.ok) {
-    throw new Error(`GitHub write failed (${res.status}) for ${path}`);
+    const errBody = (await res.json().catch(() => null)) as { message?: string } | null;
+    throw new Error(formatGithubError("write", res.status, path, cfg.repo, errBody?.message));
   }
 }
 

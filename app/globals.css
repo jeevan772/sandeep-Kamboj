@@ -128,3 +128,18 @@ body {
     font-size: 16px;
   }
 }
+
+/* Native pro-level feel when launched as an installed app */
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  html,
+  body {
+    overscroll-behavior-y: none;
+  }
+
+  button,
+  nav a,
+  header {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}

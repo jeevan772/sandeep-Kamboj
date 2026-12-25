@@ -27,7 +27,7 @@ import { StatsStrip } from "./StatsStrip";
 import { CraftShowcase } from "./CraftShowcase";
 import { ServicesMenu } from "./ServicesMenu";
 import { BookingDrawer } from "./BookingDrawer";
-import { InstallAppPrompt, triggerInstallPopup } from "./InstallAppPrompt";
+import { InstallAppPrompt, triggerInstallPopup, useIsAppInstalled } from "./InstallAppPrompt";
 import { formatTelHref, normalizeWhatsAppDigits } from "@/lib/constants";
 import { resolveMapsUrl } from "@/lib/content-schema";
 import { copy } from "@/lib/translations";
@@ -44,6 +44,7 @@ export function SalonExperience({ content }: SalonExperienceProps) {
   const [scrolled, setScrolled] = useState(false);
   const [showSplash, setShowSplash] = useState(true);
   const [selectedServiceId, setSelectedServiceId] = useState<string | undefined>();
+  const isAppInstalled = useIsAppInstalled();
 
   const { scrollYProgress } = useScroll();
   const scaleX = useSpring(scrollYProgress, { stiffness: 180, damping: 30 });
@@ -410,14 +411,16 @@ export function SalonExperience({ content }: SalonExperienceProps) {
                 >
                   {t.footer.links}
                 </Link>
-                <button
-                  type="button"
-                  onClick={triggerInstallPopup}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#DFB775]/45 px-3 py-1.5 text-[11px] font-medium text-[#F6DCA7] hover:bg-[#DFB775] hover:text-[#0B0B0C]"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  {lang === "pa" ? "ਐਪ ਇੰਸਟਾਲ" : "Install App"}
-                </button>
+                {!isAppInstalled && (
+                  <button
+                    type="button"
+                    onClick={triggerInstallPopup}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#DFB775]/45 px-3 py-1.5 text-[11px] font-medium text-[#F6DCA7] hover:bg-[#DFB775] hover:text-[#0B0B0C]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {lang === "pa" ? "ਐਪ ਇੰਸਟਾਲ" : "Install App"}
+                  </button>
+                )}
                 <Link
                   href="/admin"
                   className="inline-flex items-center gap-1.5 rounded-full border border-white/15 px-3 py-1.5 text-[11px] text-white/65 hover:border-[#DFB775] hover:text-white"

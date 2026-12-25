@@ -16,9 +16,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const token = process.env.GITHUB_TOKEN?.trim();
-  const repo = process.env.GITHUB_REPO?.trim();
-  const branch = process.env.GITHUB_BRANCH?.trim() || "deploy-initial";
+  const token = (process.env.GITHUB_TOKEN || "").trim().replace(/^["']|["']$/g, "").trim();
+  const repo = (process.env.GITHUB_REPO || "").trim().replace(/^["']|["']$/g, "").trim();
+  const branch = (process.env.GITHUB_BRANCH || "").trim().replace(/^["']|["']$/g, "").trim() || "deploy-initial";
 
   if (!token || !repo) {
     return NextResponse.json(
