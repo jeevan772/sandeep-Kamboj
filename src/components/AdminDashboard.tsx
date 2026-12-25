@@ -518,7 +518,7 @@ export function AdminDashboard({ initialAuthenticated, initialConfig }: Props) {
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter ADMIN_PASSWORD"
+                placeholder="Enter password"
                 className="mt-1.5 w-full rounded-lg border border-white/15 bg-[#0B0B0C] px-3.5 py-2.5 text-sm text-[#F5F2EB] outline-none focus:border-[#DFB775]"
               />
             </div>
