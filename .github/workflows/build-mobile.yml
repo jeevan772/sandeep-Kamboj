@@ -9,6 +9,14 @@ on:
         description: "Also build unsigned iOS .xcarchive (uses macOS runner)"
         type: boolean
         default: true
+      release_tag:
+        description: "Optional GitHub Release tag (e.g. v1.0.0) to attach direct APK & iOS downloads"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
 
 jobs:
   android:
@@ -79,3 +87,66 @@ jobs:
         with:
           name: THE-LOOKS-Salon-iOS-Archive
           path: build/THE-LOOKS-Salon.xcarchive
+
+  release:
+    name: Publish GitHub Release
+    needs: [android, ios]
+    if: >-
+      always() &&
+      github.event_name == 'workflow_dispatch' &&
+      inputs.release_tag != '' &&
+      needs.android.result == 'success' &&
+      (needs.ios.result == 'success' || needs.ios.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: THE-LOOKS-Salon-Android-APK
+          path: release-android
+
+      - name: Download iOS Archive artifact
+        if: needs.ios.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: THE-LOOKS-Salon-iOS-Archive
+          path: release-ios/THE-LOOKS-Salon.xcarchive
+
+      - name: Prepare release assets
+        run: |
+          mkdir -p release-assets
+          cp release-android/app-debug.apk "release-assets/THE-LOOKS-Salon-${RELEASE_TAG}.apk"
+          if [ -d release-ios/THE-LOOKS-Salon.xcarchive ]; then
+            (cd release-ios && zip -ry "../release-assets/THE-LOOKS-Salon-iOS-${RELEASE_TAG}.xcarchive.zip" THE-LOOKS-Salon.xcarchive)
+          fi
+          ls -lh release-assets
+
+      - name: Create or update GitHub Release
+        run: |
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            cat <<EOF > release-notes.md
+          ## THE LOOKS — Salon by Sandeep Kamboj (${RELEASE_TAG})
+
+          ### Direct Downloads
+          - **Android APK (no unzip needed):** \`THE-LOOKS-Salon-${RELEASE_TAG}.apk\`
+          - **iOS Archive (unsigned \`.xcarchive\` for Xcode/Mac):** \`THE-LOOKS-Salon-iOS-${RELEASE_TAG}.xcarchive.zip\`
+
+          ### Install
+          - **Android:** Download the \`.apk\`, open it, allow *Install unknown apps* if prompted, and tap **Install**.
+          - **iPhone (no Mac needed):** Open https://sandeep-kamboj.vercel.app in **Safari** → **Share** → **Add to Home Screen**.
+          - **iOS Native (Mac + Xcode):** Unzip the \`.xcarchive.zip\`, open in Xcode Organizer, sign with your Apple Developer account, and export an \`.ipa\` / upload to TestFlight.
+          EOF
+            gh release create "$RELEASE_TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "THE LOOKS Salon ${RELEASE_TAG} (Android APK & iOS Archive)" \
+              --notes-file release-notes.md
+          fi
+
